@@ -57,6 +57,15 @@ CPA now emits `response.in_progress`, which the client explicitly ignores, and
 keeps the comment heartbeat for every other client. A heartbeat is skipped while
 a partial frame is buffered so it cannot split an event.
 
+## 5. Late cancellation after a completed response
+
+A Responses terminal event can reach the client before the upstream Chat
+Completions reader observes the caller cancelling the completed turn. The
+transport cleanup previously marked the successful 200 attempt as
+`failed/canceled`. A successful terminal observation now clears only that late
+cancellation on a 2xx/3xx attempt. Genuine upstream failures and streams
+cancelled before completion keep their failed or canceled outcome.
+
 ## Verification
 
 - `go test ./sdk/... ./internal/...` (except the pre-existing `internal/util`

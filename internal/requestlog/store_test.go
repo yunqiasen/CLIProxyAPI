@@ -53,6 +53,29 @@ func TestLogicalRequestKeepsOrderedSameKeyRecovery(t *testing.T) {
 	}
 }
 
+func TestCompletedRequestIgnoresLateCancellationObservation(t *testing.T) {
+	s := requestlog.NewStore(1)
+	r := s.Begin(requestlog.Record{ID: "completed", Model: "k3"})
+	r.BeginAttempt(requestlog.Attempt{Provider: "freetier", AuthID: "workbuddy", Model: "kimi-k3.1-pro"})
+	r.Response(200)
+	r.Output()
+	// The Responses terminal event can reach the client before the upstream
+	// Chat Completions scanner observes the caller's cancellation.
+	r.Failure(context.Canceled)
+	r.Finish(requestlog.Succeeded, 200, nil)
+
+	got, ok := s.Get("completed")
+	if !ok {
+		t.Fatal("completed observation missing")
+	}
+	if got.State != requestlog.Succeeded || got.Status != 200 || got.ErrorKind != "" {
+		t.Fatalf("final outcome: %+v", got)
+	}
+	if len(got.Attempts) != 1 || got.Attempts[0].State != requestlog.Succeeded || got.Attempts[0].ErrorKind != "" {
+		t.Fatalf("final attempt: %+v", got.Attempts)
+	}
+}
+
 func TestContextSeparatesWebsocketCallsAndSharesNestedExecution(t *testing.T) {
 	s := requestlog.NewStore(8)
 	root := requestlog.WithScope(context.Background(), s, requestlog.Scope{TraceID: "ws", URL: "/v1/responses", Method: "GET"})

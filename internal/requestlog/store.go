@@ -321,7 +321,15 @@ func (r *Request) Finish(state string, status int, err error) {
 			last = &e.record.Attempts[n-1]
 		}
 		if state == Succeeded && last != nil && last.State == Failed {
-			state = Failed
+			// A completed Responses turn cancels the upstream Chat Completions
+			// reader. That late cancellation is transport cleanup, not a failed
+			// model response, and must not overwrite the delivered completion.
+			if last.Status >= 200 && last.Status < 400 && last.ErrorKind == Canceled && (err == nil || errors.Is(err, context.Canceled)) {
+				last.State = Succeeded
+				last.ErrorKind = ""
+			} else {
+				state = Failed
+			}
 		}
 		e.record.State = state
 		e.record.Recovered = state == Succeeded && e.recovered

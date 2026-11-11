@@ -17,6 +17,7 @@ const (
 )
 
 type modelExecutionOptions struct {
+	DiagnosticProbe         bool
 	Headers                 http.Header
 	Query                   url.Values
 	InternalSource          bool
@@ -45,6 +46,7 @@ type ProtocolExecutionRequest struct {
 
 // ModelExecutionRequest describes an internal model execution request.
 type ModelExecutionRequest struct {
+	DiagnosticProbe         bool
 	EntryProtocol           string
 	ExitProtocol            string
 	Model                   string
@@ -105,6 +107,9 @@ func (e *ModelExecutionStreamError) Error() string {
 // for the nested model execution while other plugins may still run.
 func (h *BaseAPIHandler) ExecuteModel(ctx context.Context, req ModelExecutionRequest) (ModelExecutionResponse, *interfaces.ErrorMessage) {
 	markNestedExecution(ctx)
+	if req.DiagnosticProbe && (strings.TrimSpace(req.AuthID) == "" || strings.TrimSpace(req.ForcedProvider) == "") {
+		return ModelExecutionResponse{}, modelExecutionModeError("diagnostic requires a pinned auth and provider")
+	}
 	if req.Stream {
 		return ModelExecutionResponse{}, modelExecutionModeError("ExecuteModel requires Stream=false")
 	}
@@ -119,6 +124,7 @@ func (h *BaseAPIHandler) ExecuteModel(ctx context.Context, req ModelExecutionReq
 		Headers:                 req.Headers,
 		Query:                   req.Query,
 		InternalSource:          true,
+		DiagnosticProbe:         req.DiagnosticProbe,
 		SkipInterceptorPluginID: req.SkipInterceptorPluginID,
 		SkipRouterPluginID:      req.SkipRouterPluginID,
 		ForcedProvider:          req.ForcedProvider,
@@ -141,6 +147,9 @@ func (h *BaseAPIHandler) ExecuteModel(ctx context.Context, req ModelExecutionReq
 // for the nested model execution while other plugins may still run.
 func (h *BaseAPIHandler) ExecuteModelStream(ctx context.Context, req ModelExecutionRequest) (ModelExecutionStream, *interfaces.ErrorMessage) {
 	markNestedExecution(ctx)
+	if req.DiagnosticProbe {
+		return ModelExecutionStream{}, modelExecutionModeError("diagnostic requires non-streaming execution")
+	}
 	if !req.Stream {
 		return ModelExecutionStream{}, modelExecutionModeError("ExecuteModelStream requires Stream=true")
 	}
@@ -155,6 +164,7 @@ func (h *BaseAPIHandler) ExecuteModelStream(ctx context.Context, req ModelExecut
 		Headers:                 req.Headers,
 		Query:                   req.Query,
 		InternalSource:          true,
+		DiagnosticProbe:         req.DiagnosticProbe,
 		SkipInterceptorPluginID: req.SkipInterceptorPluginID,
 		SkipRouterPluginID:      req.SkipRouterPluginID,
 		ForcedProvider:          req.ForcedProvider,

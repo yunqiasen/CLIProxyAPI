@@ -14,9 +14,14 @@ import (
 )
 
 func TestRPCProbeStopsRetriesAndPreservesCredentialAvailability(t *testing.T) {
-	for _, status := range []int{503, 502} {
+	for _, status := range []int{401, 503, 502} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			record := normalizeTestCapabilityRecord(capabilityRecord{id: "probe-stop"})
+			refreshCalls := 0
+			record.plugin.Capabilities.AuthProvider = fakeAuthProvider{identifier: "probe-provider", refreshAuth: func(ctx context.Context, req pluginapi.AuthRefreshRequest) (pluginapi.AuthRefreshResponse, error) {
+				refreshCalls++
+				return pluginapi.AuthRefreshResponse{Auth: pluginapi.AuthData{ID: req.AuthID, Provider: "probe-provider", Metadata: map[string]any{"access_token": "new-token", "refresh_token": "refresh-fixture"}}}, nil
+			}}
 			host := newHostWithRecords(record)
 			calls := 0
 			client := staticEnvelopePluginClient{raw: []byte(fmt.Sprintf(`{"ok":false,"error":{"code":"upstream_probe","message":"raw failure","http_status":%d,"request_stop":true}}`, status))}
@@ -31,7 +36,7 @@ func TestRPCProbeStopsRetriesAndPreservesCredentialAvailability(t *testing.T) {
 			manager.SetRetryConfig(3, time.Millisecond, 0)
 			model := "probe-stop-model-" + fmt.Sprint(status)
 			for _, id := range []string{"probe-a-" + fmt.Sprint(status), "probe-b-" + fmt.Sprint(status)} {
-				if _, err := manager.Register(context.Background(), &coreauth.Auth{ID: id, Provider: adapter.provider, Status: coreauth.StatusActive}); err != nil {
+				if _, err := manager.Register(context.Background(), &coreauth.Auth{ID: id, Provider: adapter.provider, Status: coreauth.StatusActive, Metadata: map[string]any{"access_token": "old-token", "refresh_token": "refresh-fixture"}}); err != nil {
 					t.Fatal(err)
 				}
 				registry.GetGlobalRegistry().RegisterClient(id, adapter.provider, []*registry.ModelInfo{{ID: model}})
@@ -42,11 +47,14 @@ func TestRPCProbeStopsRetriesAndPreservesCredentialAvailability(t *testing.T) {
 			if !ok || !stop.IsRequestStop() {
 				t.Fatalf("RPC lost request stop: %T %v", err, err)
 			}
+			if refreshCalls != 0 {
+				t.Fatalf("diagnostic refreshed credentials %d times", refreshCalls)
+			}
 			if calls != 1 {
 				t.Fatalf("probe executed %d times", calls)
 			}
 			for _, auth := range manager.List() {
-				if auth.Status != coreauth.StatusActive || auth.Unavailable {
+				if auth.Metadata["access_token"] != "old-token" || auth.Status != coreauth.StatusActive || auth.Unavailable {
 					t.Fatalf("diagnostic poisoned credential: %+v", auth)
 				}
 			}

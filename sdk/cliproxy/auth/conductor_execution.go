@@ -1429,6 +1429,13 @@ func ensureRequestedModelMetadata(opts cliproxyexecutor.Options, requestedModel 
 
 func authSelectionModelFromOptions(opts cliproxyexecutor.Options, fallback string) string {
 	fallback = strings.TrimSpace(fallback)
+	// Only host-generated diagnostics bypass catalog selection. The executor still
+	// receives the real model and validates it; ordinary headers grant no access.
+	if opts.Metadata[cliproxyexecutor.DiagnosticProbeMetadataKey] == true &&
+		opts.Metadata["source"] == "plugin_host_model_callback" &&
+		pinnedAuthIDFromMetadata(opts.Metadata) != "" {
+		return ""
+	}
 	if len(opts.Metadata) == 0 {
 		return fallback
 	}

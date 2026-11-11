@@ -443,6 +443,7 @@ func (h *Host) callHostModelExecute(ctx context.Context, request []byte) ([]byte
 
 func modelExecutionRequestFromPlugin(req pluginapi.HostModelExecutionRequest, skipPluginID string) handlers.ModelExecutionRequest {
 	return handlers.ModelExecutionRequest{
+		DiagnosticProbe:         req.DiagnosticProbe,
 		EntryProtocol:           req.EntryProtocol,
 		ExitProtocol:            req.ExitProtocol,
 		Model:                   req.Model,

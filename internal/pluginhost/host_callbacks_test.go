@@ -1557,11 +1557,12 @@ func TestHostModelExecutePropagatesForcedProviderAndAuthID(t *testing.T) {
 
 	rawReq, errMarshal := json.Marshal(rpcHostModelExecutionRequest{
 		HostModelExecutionRequest: pluginapi.HostModelExecutionRequest{
-			EntryProtocol:  "openai",
-			ExitProtocol:   "openai",
-			Model:          "test-model",
-			ForcedProvider: "provider-x",
-			AuthID:         "auth-xyz",
+			EntryProtocol:   "openai",
+			ExitProtocol:    "openai",
+			Model:           "test-model",
+			ForcedProvider:  "provider-x",
+			AuthID:          "auth-xyz",
+			DiagnosticProbe: true,
 		},
 	})
 	if errMarshal != nil {
@@ -1576,6 +1577,9 @@ func TestHostModelExecutePropagatesForcedProviderAndAuthID(t *testing.T) {
 	}
 	if got.AuthID != "auth-xyz" {
 		t.Fatalf("got.AuthID = %q, want %q", got.AuthID, "auth-xyz")
+	}
+	if !got.DiagnosticProbe {
+		t.Fatal("host callback lost diagnostic flag")
 	}
 }
 

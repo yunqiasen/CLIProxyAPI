@@ -496,3 +496,5 @@ QQ 群：188637136（满）、1081218164
 或
 
 Telegram 群：https://t.me/CLIProxyAPI
+
+插件内部固定凭证测速：[执行契约与回归边界](docs/diagnostic-probes.md)。

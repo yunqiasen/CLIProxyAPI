@@ -1251,3 +1251,50 @@ func TestExecuteModelAllowsImageModel_Issue6196(t *testing.T) {
 		t.Fatalf("captured stream request path = %v, want /v1/images/edits", gotPath)
 	}
 }
+
+// A diagnostic can execute an unregistered model only through the pinned internal API.
+func TestExecuteModelDiagnosticWithNoRegisteredModels(t *testing.T) {
+	model := "diagnostic-hidden-model"
+	executor := &modelExecutionCaptureExecutor{provider: "freetier"}
+	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{})
+	authID := "model-execution-" + model
+	registry.GetGlobalRegistry().UnregisterClient(authID)
+	req := ModelExecutionRequest{EntryProtocol: "openai", ExitProtocol: "openai", Model: model, Body: []byte(`{"model":"diagnostic-hidden-model","messages":[{"role":"user","content":"ok"}]}`), ForcedProvider: "freetier", AuthID: authID}
+	if _, err := handler.ExecuteModel(context.Background(), req); err == nil {
+		t.Fatal("ordinary internal call used unregistered model")
+	}
+	if _, err := handler.ExecuteProtocolWithAuthManager(context.Background(), ProtocolExecutionRequest{
+		EntryProtocol: "openai", ExitProtocol: "openai", Model: model, ForcedProvider: "freetier", Body: req.Body,
+		Headers: http.Header{"X-CPA-FreeTier-Model-Probe": []string{"1"}, "X-CPA-FreeTier-Probe-Model": []string{model}},
+	}); err == nil {
+		t.Fatal("public probe headers granted diagnostic access")
+	}
+	req.DiagnosticProbe = true
+	if _, err := handler.ExecuteModel(context.Background(), req); err != nil {
+		t.Fatalf("pinned diagnostic failed: %v", err)
+	}
+	got, opts := executor.captured()
+	if got.Model != model || opts.Metadata[coreexecutor.PinnedAuthMetadataKey] != authID || opts.Metadata[coreexecutor.DiagnosticProbeMetadataKey] != true {
+		t.Fatalf("wrong target or diagnostic scope: %#v %#v", got, opts)
+	}
+	disabled, _ := handler.AuthManager.GetByID(authID)
+	disabled.Disabled = true
+	if _, err := handler.AuthManager.Update(context.Background(), disabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handler.ExecuteModel(context.Background(), req); err == nil {
+		t.Fatal("diagnostic used a disabled credential")
+	}
+	disabled.Disabled = false
+	if _, err := handler.AuthManager.Update(context.Background(), disabled); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mutate := range []func(*ModelExecutionRequest){func(r *ModelExecutionRequest) { r.AuthID = "" }, func(r *ModelExecutionRequest) { r.ForcedProvider = "" }} {
+		bad := req
+		mutate(&bad)
+		if _, err := handler.ExecuteModel(context.Background(), bad); err == nil {
+			t.Fatal("unscoped diagnostic accepted")
+		}
+	}
+}

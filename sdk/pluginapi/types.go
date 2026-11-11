@@ -670,6 +670,8 @@ type HostHTTPClient interface {
 
 // HostModelExecutionRequest describes a model execution request issued through the host.
 type HostModelExecutionRequest struct {
+	// DiagnosticProbe permits a pinned internal diagnostic of an unregistered model.
+	DiagnosticProbe bool `json:"diagnostic_probe,omitempty"`
 	// EntryProtocol is the inbound client protocol format.
 	EntryProtocol string `json:"entry_protocol"`
 	// ExitProtocol is the target provider protocol format.

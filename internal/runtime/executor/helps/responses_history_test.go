@@ -148,3 +148,58 @@ func TestGenericSignatureRecoveryKeepsUnrelatedRouteBindings(t *testing.T) {
 		t.Fatalf("targeted signature repair rewrote unrelated route bindings: %s", got)
 	}
 }
+
+func TestNormalizeResponsesHistoryRepairsEmptyToolNames(t *testing.T) {
+	body := []byte(`{"model":"gpt-6a","input":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"","arguments":"{\"value\":1}"},{"type":"function_call_output","call_id":"call_1","output":"kept"},{"type":"function_call","id":"fc_2","call_id":"call_2","name":"named_tool","arguments":"{}"},{"type":"function_call","id":"fc_3","call_id":"call_3","name":"","arguments":"{}"},{"type":"message","role":"user","name":"","content":"drop invalid tool metadata"}]}`)
+	original := bytes.Clone(body)
+	endpoint := "https://agentrouter.org/v1/responses"
+	got := NormalizeResponsesHistory(body, endpoint)
+	items := gjson.GetBytes(got, "input").Array()
+	if len(items) != 4 {
+		t.Fatalf("invalid named item was not removed: %s", got)
+	}
+	if name := items[0].Get("name").String(); name != "tool_call" {
+		t.Fatalf("empty function name = %q, want tool_call: %s", name, got)
+	}
+	if items[0].Get("id").String() != "fc_1" || items[0].Get("call_id").String() != "call_1" || items[0].Get("arguments").String() != `{"value":1}` {
+		t.Fatalf("function call identity or arguments changed: %s", items[0].Raw)
+	}
+	if items[1].Raw != `{"type":"function_call_output","call_id":"call_1","output":"kept"}` {
+		t.Fatalf("function output changed: %s", items[1].Raw)
+	}
+	if items[2].Get("name").String() != "named_tool" {
+		t.Fatalf("nonempty function name changed: %s", items[2].Raw)
+	}
+	if items[3].Get("name").String() != "tool_call" || items[3].Get("call_id").String() != "call_3" {
+		t.Fatalf("second empty function name not repaired: %s", items[3].Raw)
+	}
+	if !bytes.Equal(body, original) {
+		t.Fatal("caller payload changed")
+	}
+	if repeated := NormalizeResponsesHistory(got, endpoint); !bytes.Equal(repeated, got) {
+		t.Fatalf("normalization not idempotent:\nfirst:  %s\nsecond: %s", got, repeated)
+	}
+	for _, unrelated := range []string{
+		"https://example.test/v1/responses",
+		"https://agentrouter.org.example/v1/responses",
+		"https://agentrouter.org/v1/responses/compact",
+	} {
+		if unchanged := NormalizeResponsesHistory(body, unrelated); !bytes.Equal(unchanged, body) {
+			t.Fatalf("unrelated route changed: %s", unrelated)
+		}
+	}
+}
+
+func TestNormalizeResponsesHistoryRepairsToolNamesBeforeHistoryGuards(t *testing.T) {
+	endpoint := "https://agentrouter.org/v1/responses"
+	for _, body := range []string{
+		`{"previous_response_id":"resp_remote","input":[{"type":"function_call","call_id":"call_1","name":"","arguments":"{}"}]}`,
+		`{"input":[{"type":"compaction","encrypted_content":"opaque"},{"type":"function_call","call_id":"call_1","name":"","arguments":"{}"}]}`,
+	} {
+		got := NormalizeResponsesHistory([]byte(body), endpoint)
+		items := gjson.GetBytes(got, "input").Array()
+		if items[len(items)-1].Get("name").String() != "tool_call" {
+			t.Fatalf("history guard skipped tool-name repair: %s", got)
+		}
+	}
+}

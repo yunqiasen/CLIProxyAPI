@@ -23,9 +23,14 @@ func NormalizeResponsesHistory(body []byte, endpoint string) []byte {
 		return body
 	}
 	input := gjson.GetBytes(body, "input")
-	if !input.IsArray() || gjson.GetBytes(body, "previous_response_id").String() != "" {
+	if !input.IsArray() {
 		return body
 	}
+	body = repairAndPruneEmptyNamedItems(body, input)
+	if gjson.GetBytes(body, "previous_response_id").String() != "" {
+		return body
+	}
+	input = gjson.GetBytes(body, "input")
 	items := input.Array()
 	for _, item := range items {
 		if typ := item.Get("type").String(); typ == "compaction" || typ == "compaction_summary" {
@@ -65,15 +70,55 @@ func NormalizeResponsesHistory(body []byte, endpoint string) []byte {
 	if !changed {
 		return body
 	}
-	encoded, errMarshal := json.Marshal(kept)
-	if errMarshal != nil {
-		return body
-	}
-	updated, errSet := sjson.SetRawBytes(body, "input", encoded)
-	if errSet != nil {
+	updated, ok := replaceResponsesInputItems(body, kept)
+	if !ok {
 		return body
 	}
 	return retainActiveResponsesTools(updated, items, discovery)
+}
+
+// repairAndPruneEmptyNamedItems repairs empty function names before strict upstream validation.
+// Invalid non-function records with an empty name are omitted from the outgoing copy.
+func repairAndPruneEmptyNamedItems(body []byte, input gjson.Result) []byte {
+	items := input.Array()
+	kept := make([]json.RawMessage, 0, len(items))
+	changed := false
+	for _, item := range items {
+		name := item.Get("name")
+		if !name.Exists() || name.Type != gjson.String || name.String() != "" {
+			kept = append(kept, json.RawMessage(item.Raw))
+			continue
+		}
+		changed = true
+		if item.Get("type").String() != "function_call" {
+			continue
+		}
+		updated, err := sjson.Set(item.Raw, "name", "tool_call")
+		if err != nil {
+			return body
+		}
+		kept = append(kept, json.RawMessage(updated))
+	}
+	if !changed {
+		return body
+	}
+	updated, ok := replaceResponsesInputItems(body, kept)
+	if !ok {
+		return body
+	}
+	return updated
+}
+
+func replaceResponsesInputItems(body []byte, items []json.RawMessage) ([]byte, bool) {
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return body, false
+	}
+	updated, err := sjson.SetRawBytes(body, "input", encoded)
+	if err != nil {
+		return body, false
+	}
+	return updated, true
 }
 
 // portableResponsesWebSearchRecord retains the complete readable record without

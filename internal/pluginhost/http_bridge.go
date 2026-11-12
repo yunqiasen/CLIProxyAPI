@@ -166,6 +166,15 @@ func (c *hostHTTPClient) doHTTP(ctx context.Context, req pluginapi.HTTPRequest) 
 	if client == nil {
 		client = &http.Client{}
 	}
+	if req.DisableRedirects {
+		// Clone the client so callback-local policy never mutates shared state
+		// and preserve the selected proxy, custom transport, and wire profile.
+		once := *client
+		once.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &once
+	}
 	cliproxyexecutor.MarkUpstreamAttempt(ctx)
 	resp, errDo := client.Do(httpReq)
 	if errDo != nil {

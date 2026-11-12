@@ -912,6 +912,9 @@ type HTTPWireProfile struct {
 
 // HTTPRequest describes an upstream HTTP request issued through the host.
 type HTTPRequest struct {
+	// DisableRedirects returns the current response without following Location.
+	// The host.http.do_once callback always sets this true before execution.
+	DisableRedirects bool `json:"disable_redirects,omitempty"`
 	// Method is the HTTP method.
 	Method string
 	// URL is the absolute upstream URL.

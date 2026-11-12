@@ -156,6 +156,8 @@ func (h *Host) callFromPlugin(ctx context.Context, method string, request []byte
 		return h.callHostModelStreamClose(request)
 	case pluginabi.MethodHostHTTPDo:
 		return h.callHostHTTPDo(ctx, request)
+	case pluginabi.MethodHostHTTPDoOnce:
+		return h.callHostHTTPDoOnce(ctx, request)
 	case pluginabi.MethodHostHTTPDoStream:
 		return h.callHostHTTPDoStream(ctx, request)
 	case pluginabi.MethodHostHTTPOperationOpen:
@@ -197,6 +199,16 @@ func (h *Host) callbackCallerPluginID(ctx context.Context, callbackID string) st
 }
 
 func (h *Host) callHostHTTPDo(ctx context.Context, request []byte) ([]byte, error) {
+	return h.callHostHTTP(ctx, request, false)
+}
+
+// This named callback is fail-closed on older hosts: they reject the unknown
+// method before any request rather than silently ignoring a new JSON field.
+func (h *Host) callHostHTTPDoOnce(ctx context.Context, request []byte) ([]byte, error) {
+	return h.callHostHTTP(ctx, request, true)
+}
+
+func (h *Host) callHostHTTP(ctx context.Context, request []byte, disableRedirects bool) ([]byte, error) {
 	httpReq, callbackID, operationID, errDecode := decodeHostHTTPRequestWithOperationID(request)
 	if errDecode != nil {
 		return nil, errDecode
@@ -206,9 +218,17 @@ func (h *Host) callHostHTTPDo(ctx context.Context, request []byte) ([]byte, erro
 		return nil, errAcquire
 	}
 	defer operation.finish()
+	httpReq.DisableRedirects = disableRedirects
 	client, errClient := h.httpClientForCallback(operation, request)
 	if errClient != nil {
 		return nil, errClient
+	}
+	if disableRedirects {
+		// An arbitrary bound HostHTTPClient may ignore DisableRedirects. Strict
+		// exchanges only use the concrete host transport that enforces it.
+		if _, managed := client.(*hostHTTPClient); !managed {
+			return nil, fmt.Errorf("strict one-hop HTTP requires the managed host transport")
+		}
 	}
 	resp, errDo := client.Do(operation.ctx, httpReq)
 	if errDo != nil {

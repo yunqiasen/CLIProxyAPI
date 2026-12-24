@@ -322,6 +322,14 @@ func (e *CodexExecutor) cacheHelperDocWithInputItems(ctx context.Context, from s
 }
 
 func (e *CodexExecutor) prepareCodexHTTPRequestDocWithInputItems(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, inputItems []ojson.Result, auth *cliproxyauth.Auth, headerSets ...http.Header) (*http.Request, error) {
+	if doc != nil && (sourceFormatEqual(from, sdktranslator.FormatCodex) || sourceFormatEqual(from, sdktranslator.FormatOpenAIResponse)) {
+		if raw := doc.Bytes(); raw != nil {
+			if normalized := helps.NormalizeResponsesHistory(raw, url); !bytes.Equal(normalized, raw) {
+				*doc = *ojson.NewDoc(normalized)
+				inputItems = nil
+			}
+		}
+	}
 	var headers http.Header
 	if len(headerSets) > 0 {
 		headers = headerSets[0]
@@ -1755,4 +1763,43 @@ func (e *CodexExecutor) cacheHelperForAuth(ctx context.Context, from sdktranslat
 	httpReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	applyCodexIdentityConfuseHeaders(httpReq.Header, &state)
 	return httpReq, body, state, nil
+}
+
+// mutateCodexDoc applies a byte-level transform to doc only when the output differs.
+func mutateCodexDoc(doc *ojson.Doc, fn func([]byte) []byte) (*ojson.Doc, bool) {
+	if doc == nil || fn == nil {
+		return doc, false
+	}
+	raw := doc.Bytes()
+	updated := fn(raw)
+	if bytes.Equal(updated, raw) {
+		return doc, false
+	}
+	return ojson.NewDoc(updated), true
+}
+
+// applyCodexIdentityConfuseDoc applies the fork's credential-scoped identity
+// isolation to an already-prepared Doc and HTTP request. When disabled, doc
+// and httpReq are returned untouched.
+func applyCodexIdentityConfuseDoc(cfg *config.Config, auth *cliproxyauth.Auth, from sdktranslator.Format, rawURL string, userPayload []byte, doc *ojson.Doc, httpReq *http.Request) (*ojson.Doc, codexIdentityConfuseState) {
+	autoProvider := codexResponsesIdentityIsolationEligible(from, rawURL)
+	if !codexIdentityConfuseEnabled(cfg, auth, autoProvider) || doc == nil {
+		return doc, codexIdentityConfuseState{}
+	}
+	raw := doc.Bytes()
+	confused, state := applyCodexIdentityConfuseBody(cfg, auth, userPayload, raw, autoProvider)
+	if !state.enabled {
+		return doc, state
+	}
+	if !bytes.Equal(confused, raw) {
+		doc = ojson.NewDoc(confused)
+		if httpReq != nil {
+			httpReq.Header.Del("Content-Encoding")
+			helps.SetOJSONDocRequestBody(httpReq, doc)
+		}
+	}
+	if httpReq != nil {
+		applyCodexIdentityConfuseHeaders(httpReq.Header, &state)
+	}
+	return doc, state
 }

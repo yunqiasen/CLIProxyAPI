@@ -3,6 +3,7 @@ package executor
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -218,6 +219,16 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 	normalizeCodexOutputBudgetDoc(doc)
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 
+	if updatedDoc, changed := mutateCodexDoc(doc, func(raw []byte) []byte {
+		return helps.RestorePublicResponsesCompactionFields(raw, req.Payload, baseURL, from.String())
+	}); changed {
+		doc = updatedDoc
+		inputItems = nil
+	}
+	if translateOriginal {
+		originalTranslated = helps.RestorePublicResponsesCompactionFields(originalTranslated, originalPayload, baseURL, from.String())
+	}
+
 	persistent, inputItems, err := helps.ApplyCodexRequestThinkingDocWithItemsContext(ctx, doc, inputItems, req, opts, to, codexTargetsChatGPTBackend(ctx, auth, baseURL, opts.Headers), updatesChanged)
 	if err != nil {
 		return resp, err
@@ -237,6 +248,7 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 	if !isCompactionSummary {
 		inputItems, _ = ensureWebSearchToolForHistoryDocWithItems(doc, inputItems, opts.Headers)
 	}
+	policyHeaders := helps.CodexPolicyHeaders(ctx, opts.Headers, auth, baseModel)
 	if !useSIWC {
 		normalizeCodexInstructionsDoc(doc, helps.IsNativeCodexRequest(req.Payload, opts))
 		if video == nil && !isCompactionSummary && helps.ResolveCodexDisableImageGenerationMode(e.cfg, auth) == config.DisableImageGenerationOff {
@@ -244,16 +256,21 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 			if strings.TrimSpace(checkModel) == "" {
 				checkModel = baseModel
 			}
-			ensureImageGenerationToolDocWithItems(doc, inputItems, checkModel, auth, opts.Headers)
+			ensureImageGenerationToolDocWithItems(doc, inputItems, checkModel, auth, policyHeaders)
 			if !codexAuthUsesAPIKey(auth) {
 				inputItems, _ = normalizeCodexImageGenerationToolsDocWithItems(doc, inputItems)
+			}
+		} else if video == nil && !isCompactionSummary && codexAuthDisablesImageGeneration(auth) {
+			if updatedDoc, changed := mutateCodexDoc(doc, stripCodexImageGenerationTools); changed {
+				doc = updatedDoc
+				inputItems = nil
 			}
 		}
 	} else {
 		inputItems, _ = applyCodexSIWCRequestBodyRulesDocWithItems(doc, inputItems, hasExplicitInstructions, cliproxyexecutor.Options{KeepTopLevelEffort: thinking.HasThinkingSuffix(req.Model)})
 	}
 	if video == nil {
-		normalizeCodexParallelToolCallsDoc(doc, opts.Headers)
+		normalizeCodexParallelToolCallsDoc(doc, policyHeaders)
 	}
 	helps.NormalizeCodexToolSchemasDoc(doc)
 	inputItems, optimizeMultiAgentV2 := helps.OptimizeCodexMultiAgentV2RequestForAuthDocWithItems(doc, inputItems, ctx, opts.Headers, e.cfg, auth, isCompat)
@@ -266,6 +283,17 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 	}
 	replayScope.persistent = persistent
 	inputItems, _ = sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLItemsDocWithItems(ctx, "codex executor", doc, inputItems, isCompat, targetModel, baseURL)
+	var routeState *helps.CodexRouteState
+	if doc != nil {
+		rawForRoute := doc.Bytes()
+		var updatedForRoute []byte
+		updatedForRoute, routeState = helps.PrepareCodexRouteState(auth, baseModel,
+			xaiReasoningReplayIsolateSessionKey(ctx, codexReasoningReplaySessionKeyDoc(ctx, from, req, opts, doc)), rawForRoute)
+		if !bytes.Equal(updatedForRoute, rawForRoute) {
+			doc = ojson.NewDoc(updatedForRoute)
+			inputItems = nil
+		}
+	}
 
 	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, isCompactionSummary)
 	if errSession != nil {
@@ -285,6 +313,7 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 	if err != nil {
 		return resp, err
 	}
+	doc, identityState := applyCodexIdentityConfuseDoc(e.cfg, auth, from, url, originalPayload, doc, httpReq)
 	if errFinal := sessionInstructions.CheckFinalDoc(doc); errFinal != nil {
 		return resp, errFinal
 	}
@@ -301,6 +330,7 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
 		applyCodexRoutingHintWithServiceTier(ctx, request.Header, auth, upstreamModel, serviceTier, opts.Headers)
 		applyModelHeaderOverrides(request.Header, upstreamModel)
+		applyCodexIdentityConfuseHeaders(request.Header, &identityState)
 		alignCodexContentEncoding(request)
 	}
 	prepareHeaders(httpReq)
@@ -314,14 +344,15 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 		authType, authValue = auth.AccountInfo()
 	}
 	logReq := helps.UpstreamRequestLog{
-		URL:       url,
-		Method:    http.MethodPost,
-		Headers:   httpReq.Header.Clone(),
-		Provider:  e.Identifier(),
-		AuthID:    authID,
-		AuthLabel: authLabel,
-		AuthType:  authType,
-		AuthValue: authValue,
+		URL:          url,
+		Method:       http.MethodPost,
+		Headers:      httpReq.Header.Clone(),
+		Provider:     e.Identifier(),
+		ProviderName: helps.RequestLogProviderName(auth),
+		AuthID:       authID,
+		AuthLabel:    authLabel,
+		AuthType:     authType,
+		AuthValue:    authValue,
 	}
 	if video != nil {
 		// Custom auth headers and model overrides must not move frames to another account.
@@ -358,11 +389,27 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 	if video != nil {
 		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
-	httpResp, err := doCodexRequestWithDoc(httpClient, httpReq, doc, prepareHeaders, nil)
+	upstreamBodySnapshot := docBytes(doc)
+	signatureRepairUsed := opts.ExecutionLifecycle != nil || video != nil
+	recordSignatureRetry := helps.ResponsesSignatureRetryRecorder(ctx, e.cfg, logReq, func(status int, rejection []byte) error {
+		signatureRepairUsed = true
+		return clearCodexReasoningReplayOnInvalidSignature(ctx, replayScope, status, rejection)
+	})
+	attemptCtx, firstOutput := helps.StartResponsesFirstOutputWatch(ctx, auth)
+	defer firstOutput.Close()
+	newAttempt := helps.ResponsesRetryAttemptBuilder(ctx, firstOutput)
+	httpReq = httpReq.WithContext(attemptCtx)
+	var httpResp *http.Response
+	if signatureRepairUsed || httpReq.Header.Get("Content-Encoding") == "zstd" {
+		httpResp, err = doCodexRequestWithDoc(httpClient, httpReq, doc, prepareHeaders, nil)
+	} else {
+		httpResp, err = helps.DoWithResponsesSignatureRecoveryAttempt(httpClient, httpReq, recordSignatureRetry, newAttempt)
+	}
 	if modelOnlyNonStream != nil {
 		doc = nil
 	}
 	if err != nil {
+		err = firstOutput.Failure(err)
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
 	}
@@ -374,6 +421,7 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		b, errRead := io.ReadAll(httpResp.Body)
+		_ = firstOutput.Failure(nil)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
 		if errRead != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
@@ -382,23 +430,39 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 			return resp, errClearReplay
 		}
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
-		err = newCodexStatusErrWithHeadersAndCooling(httpResp.StatusCode, httpResp.Header, b, e.modelLevelCooling())
+		err = helps.ResponsesChannelCapacityError(baseURL, baseModel, httpResp.StatusCode, b, newCodexStatusErrWithHeadersAndCooling(httpResp.StatusCode, httpResp.Header, b, e.modelLevelCooling()))
 		return resp, err
 	}
-	data, errRead := io.ReadAll(httpResp.Body)
-	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
-
-	events := helps.NewCodexSSEScanner(ctx, bytes.NewReader(data), len(data)+1)
+	observedOutput := false
+	var errRead error
+	reader := helps.NewCodexResponsesSSEReader(ctx, httpResp.Body, 52_428_800, httpReq.URL.String(), upstreamBodySnapshot)
+	compactionContract := helps.NewResponsesCompactionStream(upstreamBodySnapshot)
 	outputItemsByIndex := make(map[int64][]byte)
 	var outputItemsFallback [][]byte
 	sawOutputDelta := false
-	for events.Scan() {
-		line := events.Bytes()
-		if !bytes.HasPrefix(line, dataTag) {
+	for {
+		frame, frameErr := reader.Next()
+		if frameErr != nil {
+			if frameErr != io.EOF && errRead == nil {
+				errRead = frameErr
+			}
+			break
+		}
+		helps.AppendAPIResponseChunk(ctx, e.cfg, frame.Raw)
+		if len(frame.Data) == 0 {
 			continue
 		}
 
-		eventData := bytes.TrimSpace(line[5:])
+		eventData := applyCodexIdentityExposeResponsePayload(bytes.TrimSpace(frame.Data), identityState)
+		if bytes.Equal(eventData, []byte("[DONE]")) {
+			continue
+		}
+		if !json.Valid(eventData) {
+			break
+		}
+		if ojson.GetBytesNoCopy(eventData, "type").String() == "" && frame.Event != "" {
+			eventData, _ = ojson.SetBytes(eventData, "type", frame.Event)
+		}
 		eventData = helps.RestoreCodexMultiAgentV2Response(eventData, optimizeMultiAgentV2)
 		reporter.ObserveResponseModel(eventData)
 		eventType := ojson.GetBytesNoCopy(eventData, "type").String()
@@ -408,17 +472,56 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 		}
 
 		if streamErr, terminalBody, ok := codexTerminalFailureErrWithCooling(eventData, e.modelLevelCooling()); ok {
-			if errClearReplay := clearCodexReasoningReplayOnInvalidSignature(ctx, replayScope, streamErr.StatusCode(), terminalBody); errClearReplay != nil {
+			if !observedOutput && !signatureRepairUsed {
+				if repaired, canRetry := helps.PortableResponsesSignatureRetry(upstreamBodySnapshot, terminalBody, httpReq.URL.String()); canRetry {
+					retry := newAttempt(helps.CloneResponsesRetryRequest(httpReq, repaired))
+					closeHTTPResponseBody(httpResp, "codex executor: close rejected response body")
+					if errRecord := recordSignatureRetry(nil, terminalBody, retry, repaired); errRecord != nil {
+						return resp, errRecord
+					}
+					next, errRetry := httpClient.Do(retry)
+					if errRetry != nil {
+						return resp, firstOutput.Failure(errRetry)
+					}
+					httpResp = next
+					helps.RecordAPIResponseMetadata(ctx, e.cfg, next.StatusCode, next.Header.Clone())
+					if next.StatusCode < 200 || next.StatusCode >= 300 {
+						data, readErr := io.ReadAll(next.Body)
+						helps.AppendAPIResponseChunk(ctx, e.cfg, data)
+						if readErr = firstOutput.Failure(readErr); readErr != nil {
+							return resp, readErr
+						}
+						return resp, helps.ResponsesChannelCapacityError(baseURL, baseModel, next.StatusCode, data, newCodexStatusErr(next.StatusCode, data))
+					}
+					upstreamBodySnapshot = repaired
+					reader = helps.NewCodexResponsesSSEReader(ctx, next.Body, 52_428_800, retry.URL.String(), repaired)
+					continue
+				}
+			}
+			terminalStatus := streamErr.StatusCode()
+			terminalErr := helps.ResponsesChannelCapacityError(baseURL, baseModel, terminalStatus, terminalBody, streamErr)
+			if errClearReplay := clearCodexReasoningReplayOnInvalidSignature(ctx, replayScope, terminalStatus, terminalBody); errClearReplay != nil {
 				if detail, hasDetail := helps.ParseCodexUsageWithOutputItems(eventData, outputItemsByIndex, outputItemsFallback); hasDetail {
 					reporter.PublishFailureWithDetail(ctx, detail, errClearReplay)
 				}
 				return resp, errClearReplay
 			}
-			err = streamErr
+			err = terminalErr
 			if detail, hasDetail := helps.ParseCodexUsageWithOutputItems(eventData, outputItemsByIndex, outputItemsFallback); hasDetail {
 				reporter.PublishFailureWithDetail(ctx, detail, err)
 			}
 			return resp, err
+		}
+
+		if errFirstOutput := firstOutput.Observe(eventType, eventData); errFirstOutput != nil {
+			errRead = errFirstOutput
+			break
+		}
+		if !helps.ResponsesProvisionalEvent(eventType, eventData) {
+			observedOutput = true
+		}
+		if errContract := compactionContract.Observe(eventData); errContract != nil {
+			return resp, statusErr{code: http.StatusBadGateway, msg: errContract.Error()}
 		}
 
 		if eventType == "response.output_item.done" {
@@ -450,6 +553,7 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 		completedData := patchCodexCompletedOutput(eventData, outputItemsByIndex, outputItemsFallback)
 		if eventType == "response.completed" {
 			cacheCodexReasoningReplayFromCompleted(replayScope, completedData)
+			routeState.Completed(ctx, completedData)
 		}
 
 		var body []byte
@@ -520,6 +624,10 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 		publishImageUsage()
 		resp = cliproxyexecutor.Response{Payload: out, Incomplete: eventType == "response.incomplete", Headers: httpResp.Header.Clone()}
 		return resp, nil
+	}
+	if errFirstOutput := firstOutput.Failure(nil); errFirstOutput != nil {
+		helps.RecordAPIResponseError(ctx, e.cfg, errFirstOutput)
+		return resp, errFirstOutput
 	}
 	if errRead != nil {
 		if errCtx := ctx.Err(); errCtx != nil {
@@ -628,6 +736,15 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if translateOriginal {
 		originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
 	}
+	if updatedDoc, changed := mutateCodexDoc(doc, func(raw []byte) []byte {
+		return helps.RestorePublicResponsesCompactionFields(raw, req.Payload, baseURL, from.String())
+	}); changed {
+		doc = updatedDoc
+		inputItems = nil
+	}
+	if translateOriginal {
+		originalTranslated = helps.RestorePublicResponsesCompactionFields(originalTranslated, originalPayload, baseURL, from.String())
+	}
 
 	if shouldNormalizeCodexInputAudioToDataURL(ctx, auth, baseURL, opts.Headers) {
 		if translateOriginal {
@@ -651,7 +768,14 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		inputItems, _ = applyCodexSIWCCompactBodyRulesDocWithItems(doc, inputItems, hasExplicitInstructions, cliproxyexecutor.Options{KeepTopLevelEffort: thinking.HasThinkingSuffix(req.Model)})
 	}
 	inputItems, _ = ensureWebSearchToolForHistoryDocWithItems(doc, inputItems, opts.Headers)
-	normalizeCodexParallelToolCallsDoc(doc, opts.Headers)
+	policyHeaders := helps.CodexPolicyHeaders(ctx, opts.Headers, auth, baseModel)
+	if codexAuthDisablesImageGeneration(auth) {
+		if updatedDoc, changed := mutateCodexDoc(doc, stripCodexImageGenerationTools); changed {
+			doc = updatedDoc
+			inputItems = nil
+		}
+	}
+	normalizeCodexParallelToolCallsDoc(doc, policyHeaders)
 	helps.NormalizeCodexToolSchemasDoc(doc)
 	inputItems, optimizeMultiAgentV2 := helps.OptimizeCodexMultiAgentV2RequestForAuthDocWithItems(doc, inputItems, ctx, opts.Headers, e.cfg, auth, isCompat)
 	inputItems, _ = sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLItemsDocWithItems(ctx, "codex executor", doc, inputItems, isCompat, resolveResponsesSignatureTargetModel(baseModel, req, opts), baseURL)
@@ -662,6 +786,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if err != nil {
 		return resp, err
 	}
+	doc, identityState := applyCodexIdentityConfuseDoc(e.cfg, auth, from, url, originalPayload, doc, httpReq)
 	if helps.PayloadFinalizerMutated(ctx) {
 		inputItems = nil
 	}
@@ -673,6 +798,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		applyCodexHeaders(request, auth, apiKey, false, e.cfg, opts.Headers)
 		applyCodexRoutingHintWithServiceTier(ctx, request.Header, auth, baseModel, serviceTier, opts.Headers)
 		applyModelHeaderOverrides(request.Header, baseModel)
+		applyCodexIdentityConfuseHeaders(request.Header, &identityState)
 		alignCodexContentEncoding(request)
 	}
 	prepareHeaders(httpReq)
@@ -683,14 +809,15 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		authType, authValue = auth.AccountInfo()
 	}
 	logReq := helps.UpstreamRequestLog{
-		URL:       url,
-		Method:    http.MethodPost,
-		Headers:   httpReq.Header.Clone(),
-		Provider:  e.Identifier(),
-		AuthID:    authID,
-		AuthLabel: authLabel,
-		AuthType:  authType,
-		AuthValue: authValue,
+		URL:          url,
+		Method:       http.MethodPost,
+		Headers:      httpReq.Header.Clone(),
+		Provider:     e.Identifier(),
+		ProviderName: helps.RequestLogProviderName(auth),
+		AuthID:       authID,
+		AuthLabel:    authLabel,
+		AuthType:     authType,
+		AuthValue:    authValue,
 	}
 	if doc != nil && doc.Len() > 0 {
 		logReq.BodyWriter = doc
@@ -729,7 +856,11 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
 	}
-	upstreamData := helps.RestoreCodexMultiAgentV2Response(data, optimizeMultiAgentV2)
+	if errCompact := helps.ValidateResponsesCompactWindow(data); errCompact != nil {
+		helps.RecordAPIResponseError(ctx, e.cfg, errCompact)
+		return resp, statusErr{code: http.StatusBadGateway, msg: errCompact.Error()}
+	}
+	upstreamData := helps.RestoreCodexMultiAgentV2Response(applyCodexIdentityExposeResponsePayload(data, identityState), optimizeMultiAgentV2)
 	var param any
 	var out []byte
 	if modelOnlyCompact != nil {

@@ -22,26 +22,14 @@ const (
 var errClosed = errors.New("websocket session closed")
 
 type pendingRequest struct {
-	ch         chan Message
-	done       chan struct{}
-	initOnce   sync.Once
-	closeOnce  sync.Once
-	finishOnce sync.Once
 	mu         sync.Mutex
+	ch         chan Message
 	closed     bool
-	finishing  bool
 	terminal   bool
+	done       chan struct{}
 	reqCtx     context.Context
 	stopCancel func() bool
 	onBlocked  func()
-}
-
-func (pr *pendingRequest) initialize() {
-	pr.initOnce.Do(func() {
-		if pr.done == nil {
-			pr.done = make(chan struct{})
-		}
-	})
 }
 
 func newPendingRequest(ctx context.Context) *pendingRequest {
@@ -52,9 +40,15 @@ func newPendingRequest(ctx context.Context) *pendingRequest {
 	}
 }
 
-func (pr *pendingRequest) ensureInitializedLocked() {
+func (pr *pendingRequest) ensureInitializedLocked(ctx context.Context) {
+	if pr.done == nil {
+		pr.done = make(chan struct{})
+	}
 	if pr.ch == nil {
 		pr.ch = make(chan Message, pendingChannelBuffer)
+	}
+	if pr.reqCtx == nil && ctx != nil {
+		pr.reqCtx = ctx
 	}
 }
 
@@ -62,12 +56,16 @@ func (pr *pendingRequest) deliver(sessClosed <-chan struct{}, msg Message) bool 
 	if pr == nil {
 		return false
 	}
-	pr.initialize()
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
-	pr.ensureInitializedLocked()
-	if pr.closed || pr.terminal || pr.finishing {
+	pr.ensureInitializedLocked(nil)
+	if pr.closed || pr.terminal {
 		return false
+	}
+
+	var ctxDone <-chan struct{}
+	if pr.reqCtx != nil {
+		ctxDone = pr.reqCtx.Done()
 	}
 
 	if pr.onBlocked != nil && len(pr.ch) == cap(pr.ch) {
@@ -76,16 +74,12 @@ func (pr *pendingRequest) deliver(sessClosed <-chan struct{}, msg Message) bool 
 		fn()
 	}
 
-	var ctxDone <-chan struct{}
-	if pr.reqCtx != nil {
-		ctxDone = pr.reqCtx.Done()
-	}
 	select {
-	case <-ctxDone:
-		return false
 	case <-pr.done:
 		return false
 	case <-sessClosed:
+		return false
+	case <-ctxDone:
 		return false
 	case pr.ch <- msg:
 		return true
@@ -96,12 +90,16 @@ func (pr *pendingRequest) deliverTerminal(sessClosed <-chan struct{}, msg Messag
 	if pr == nil {
 		return false
 	}
-	pr.initialize()
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
-	pr.ensureInitializedLocked()
-	if pr.closed || pr.terminal || pr.finishing {
+	pr.ensureInitializedLocked(nil)
+	if pr.closed || pr.terminal {
 		return false
+	}
+
+	var ctxDone <-chan struct{}
+	if pr.reqCtx != nil {
+		ctxDone = pr.reqCtx.Done()
 	}
 
 	if pr.onBlocked != nil && len(pr.ch) == cap(pr.ch) {
@@ -110,16 +108,12 @@ func (pr *pendingRequest) deliverTerminal(sessClosed <-chan struct{}, msg Messag
 		fn()
 	}
 
-	var ctxDone <-chan struct{}
-	if pr.reqCtx != nil {
-		ctxDone = pr.reqCtx.Done()
-	}
 	select {
-	case <-ctxDone:
-		return false
 	case <-pr.done:
 		return false
 	case <-sessClosed:
+		return false
+	case <-ctxDone:
 		return false
 	case pr.ch <- msg:
 		pr.terminal = true
@@ -145,62 +139,80 @@ func (pr *pendingRequest) setStopCancel(stop func() bool) {
 	pr.stopCancel = stop
 }
 
-func (pr *pendingRequest) cancel() { pr.close() }
+func (pr *pendingRequest) cancel() {
+	if pr == nil {
+		return
+	}
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	pr.ensureInitializedLocked(nil)
+	if pr.closed {
+		return
+	}
+	pr.closed = true
+	if pr.stopCancel != nil {
+		pr.stopCancel()
+	}
+	select {
+	case <-pr.done:
+	default:
+		close(pr.done)
+	}
+	close(pr.ch)
+}
 
-// cancelWithError preserves queued frames while adding a terminal error. It does
-// not block session cleanup; explicit request cancellation still stops delivery.
 func (pr *pendingRequest) cancelWithError(cause error) {
 	if pr == nil {
 		return
 	}
-	pr.finishOnce.Do(func() {
-		pr.initialize()
-		pr.mu.Lock()
-		pr.ensureInitializedLocked()
-		if pr.closed || pr.finishing {
-			pr.mu.Unlock()
-			return
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	pr.ensureInitializedLocked(nil)
+	if pr.closed {
+		return
+	}
+	pr.closed = true
+	if pr.stopCancel != nil {
+		pr.stopCancel()
+	}
+	select {
+	case <-pr.done:
+	default:
+		close(pr.done)
+	}
+	if !pr.terminal && cause != nil {
+		msg := Message{Type: MessageTypeError, Payload: map[string]any{"error": cause.Error()}}
+		select {
+		case pr.ch <- msg:
+			close(pr.ch)
+		default:
+			// Preserve all already-buffered data messages instead of evicting the
+			// oldest frame; deliver the terminal error once the consumer frees a slot.
+			go func(ch chan Message, errMsg Message) {
+				defer close(ch)
+				ch <- errMsg
+			}(pr.ch, msg)
 		}
-		if pr.terminal || cause == nil {
-			pr.mu.Unlock()
-			pr.close()
-			return
-		}
-		pr.finishing = true
-		pr.mu.Unlock()
-		go func() {
-			pr.mu.Lock()
-			if !pr.closed {
-				select {
-				case pr.ch <- Message{Type: MessageTypeError, Payload: map[string]any{"error": cause.Error()}}:
-					pr.terminal = true
-				case <-pr.done:
-				}
-			}
-			pr.mu.Unlock()
-			pr.close()
-		}()
-	})
+		return
+	}
+	close(pr.ch)
 }
 
 func (pr *pendingRequest) close() {
 	if pr == nil {
 		return
 	}
-	pr.initialize()
-	pr.closeOnce.Do(func() {
-		// Close done before taking mu so it unblocks a sender already waiting
-		// under backpressure.
-		close(pr.done)
-		pr.mu.Lock()
-		defer pr.mu.Unlock()
-		pr.ensureInitializedLocked()
-		pr.closed = true
-		if pr.stopCancel != nil {
-			pr.stopCancel()
-		}
-		close(pr.ch)
-	})
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	pr.ensureInitializedLocked(nil)
+	if pr.closed {
+		return
+	}
+	pr.closed = true
+	if pr.stopCancel != nil {
+		pr.stopCancel()
+	}
+	close(pr.ch)
 }
 
 type session struct {
@@ -210,7 +222,6 @@ type session struct {
 	id         string
 	closed     chan struct{}
 	closeOnce  sync.Once
-	finishOnce sync.Once
 	writeMutex sync.Mutex
 	pending    sync.Map // map[string]*pendingRequest
 }
@@ -269,47 +280,49 @@ func (s *session) run(ctx context.Context) {
 	}
 }
 
-func isTerminalMessage(msg Message) bool {
-	return msg.Type == MessageTypeHTTPResp || msg.Type == MessageTypeError || msg.Type == MessageTypeStreamEnd
-}
-
 func (s *session) dispatch(msg Message) {
 	if msg.Type == MessageTypePing {
 		_ = s.send(context.Background(), Message{ID: msg.ID, Type: MessageTypePong})
 		return
 	}
-	if value, loaded := s.pending.Load(msg.ID); loaded {
+	if value, ok := s.pending.Load(msg.ID); ok {
 		req := value.(*pendingRequest)
-		if isTerminalMessage(msg) {
-			// LoadAndDelete only removes the request whose terminal is in
-			// flight. Replacing the ID first prevents it from closing a newer
-			// request that reused the same key.
-			if actual, loaded := s.pending.Load(msg.ID); loaded && actual != req {
-				return
-			}
-			if req.deliverTerminal(s.closed, msg) {
-				s.pending.CompareAndDelete(msg.ID, req)
-				req.close()
-				return
-			}
-			cause := errClosed
-			if req.reqCtx != nil && req.reqCtx.Err() != nil {
-				cause = req.reqCtx.Err()
-			} else if msg.Type == MessageTypeError {
-				if errMsg, ok := msg.Payload["error"].(string); ok && errMsg != "" {
-					cause = errors.New(errMsg)
+		isTerminal := msg.Type == MessageTypeHTTPResp || msg.Type == MessageTypeError || msg.Type == MessageTypeStreamEnd
+		if isTerminal {
+			delivered := req.deliverTerminal(s.closed, msg)
+			if actual, loaded := s.pending.LoadAndDelete(msg.ID); loaded {
+				actualReq := actual.(*pendingRequest)
+				if delivered {
+					actualReq.close()
 				} else {
-					cause = errors.New("wsrelay: upstream error")
+					var cause error
+					select {
+					case <-s.closed:
+						cause = errClosed
+					default:
+						if actualReq.reqCtx != nil && actualReq.reqCtx.Err() != nil {
+							cause = actualReq.reqCtx.Err()
+						} else if msg.Type == MessageTypeError {
+							if errMsg, ok := msg.Payload["error"].(string); ok && errMsg != "" {
+								cause = errors.New(errMsg)
+							} else {
+								cause = errors.New("wsrelay: upstream error")
+							}
+						}
+					}
+					if cause != nil {
+						actualReq.cancelWithError(cause)
+					} else {
+						actualReq.cancel()
+					}
 				}
 			}
-			s.pending.CompareAndDelete(msg.ID, req)
-			req.cancelWithError(cause)
-			return
+		} else {
+			req.deliver(s.closed, msg)
 		}
-		req.deliver(s.closed, msg)
 		return
 	}
-	if isTerminalMessage(msg) {
+	if msg.Type == MessageTypeHTTPResp || msg.Type == MessageTypeError || msg.Type == MessageTypeStreamEnd {
 		if s.manager != nil {
 			s.manager.logDebugf("wsrelay: received terminal message for unknown id %s (provider=%s)", msg.ID, s.provider)
 		}
@@ -345,14 +358,17 @@ func (s *session) request(ctx context.Context, msg Message) (<-chan Message, err
 	}
 	if ctx != nil {
 		stop := context.AfterFunc(ctx, func() {
-			s.pending.CompareAndDelete(msg.ID, req)
-			req.cancel()
+			if actual, loaded := s.pending.LoadAndDelete(msg.ID); loaded {
+				actual.(*pendingRequest).cancel()
+			}
 		})
 		req.setStopCancel(stop)
 	}
 	if err := s.send(ctx, msg); err != nil {
-		s.pending.CompareAndDelete(msg.ID, req)
-		req.close()
+		if actual, loaded := s.pending.LoadAndDelete(msg.ID); loaded {
+			req := actual.(*pendingRequest)
+			req.close()
+		}
 		return nil, err
 	}
 	return req.ch, nil
@@ -362,8 +378,9 @@ func (s *session) cleanup(cause error) {
 	s.closeOnce.Do(func() {
 		close(s.closed)
 		s.pending.Range(func(key, value any) bool {
-			if s.pending.CompareAndDelete(key, value) {
-				value.(*pendingRequest).cancelWithError(cause)
+			if actual, loaded := s.pending.LoadAndDelete(key); loaded {
+				req := actual.(*pendingRequest)
+				req.cancelWithError(cause)
 			}
 			return true
 		})

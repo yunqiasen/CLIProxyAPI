@@ -15,13 +15,19 @@ import (
 func TestApplyPatchBridgeDefinitionsAndRoundTrip(t *testing.T) {
 	raw := []byte(`{"model":"fixture","input":[{"type":"custom_tool_call","name":"apply_patch","call_id":"call_patch","input":"*** Begin Patch\n*** End Patch"},{"type":"custom_tool_call_output","call_id":"call_patch","output":"ok"}],"tools":[{"type":"custom","name":"apply_patch","description":"Edit files"}]}`)
 	t.Run("claude", func(t *testing.T) {
-		body := claude.ConvertOpenAIResponsesRequestToClaude("claude-test", raw, false)
+		body, errTranslate := claude.ConvertOpenAIResponsesRequestToClaude("claude-test", raw, false)
+		if errTranslate != nil {
+			t.Fatalf("claude translate: %v", errTranslate)
+		}
 		if !gjson.GetBytes(body, `tools.#(name=="apply_patch")`).Exists() {
 			t.Fatalf("patch declaration missing: %s", body)
 		}
 	})
 	t.Run("gemini", func(t *testing.T) {
-		body := gemini.ConvertOpenAIResponsesRequestToGemini("gemini-test", raw, false)
+		body, errTranslate := gemini.ConvertOpenAIResponsesRequestToGemini("gemini-test", raw, false)
+		if errTranslate != nil {
+			t.Fatalf("gemini translate: %v", errTranslate)
+		}
 		if gjson.GetBytes(body, "tools.0.functionDeclarations.0.name").String() != "apply_patch" {
 			t.Fatalf("patch declaration missing: %s", body)
 		}
@@ -49,7 +55,7 @@ func TestApplyPatchStreamingExchange(t *testing.T) {
 					name = namespace + "__apply_patch"
 				}
 				var convert func(context.Context, string, []byte, []byte, []byte, *any) [][]byte
-				var request func(string, []byte, bool) []byte
+				var request func(string, []byte, bool) ([]byte, error)
 				var chunks [][]byte
 				switch backend {
 				case "claude":
@@ -73,7 +79,10 @@ func TestApplyPatchStreamingExchange(t *testing.T) {
 					chunk, _ := json.Marshal(map[string]any{"id": "chat-patch", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_patch", "type": "function", "function": map[string]string{"name": name, "arguments": string(args)}}}}, "finish_reason": "tool_calls"}}})
 					chunks = [][]byte{append([]byte("data: "), chunk...), []byte("data: [DONE]")}
 				}
-				body := request("fixture", raw, true)
+				body, errRequest := request("fixture", raw, true)
+				if errRequest != nil {
+					t.Fatalf("request translate: %v", errRequest)
+				}
 				if !strings.Contains(string(body), "apply_patch") {
 					t.Fatalf("missing definition: %s", body)
 				}
@@ -117,7 +126,10 @@ func TestApplyPatchStreamingExchange(t *testing.T) {
 					t.Fatalf("delta/done mismatch: %q / %q", deltas[id], done[id])
 				}
 				replay, _ := json.Marshal(map[string]any{"model": "fixture", "tools": []any{declaration}, "input": []any{json.RawMessage(item.Raw), map[string]any{"type": "custom_tool_call_output", "call_id": item.Get("call_id").String(), "output": "PATCH_OK"}}})
-				forwarded := request("fixture", replay, false)
+				forwarded, errForward := request("fixture", replay, false)
+				if errForward != nil {
+					t.Fatalf("forward translate: %v", errForward)
+				}
 				if !strings.Contains(string(forwarded), "PATCH_OK") || !strings.Contains(string(forwarded), "Begin Patch") {
 					t.Fatalf("tool exchange lost: %s", forwarded)
 				}

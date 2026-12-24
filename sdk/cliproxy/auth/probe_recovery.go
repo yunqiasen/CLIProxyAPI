@@ -42,7 +42,7 @@ func (m *Manager) RecoverPaymentCooldownFromProbe(ctx context.Context, snapshot 
 		current.Status = StatusActive
 	}
 	current.UpdatedAt = now
-	_ = m.persist(ctx, current)
+	snapshotForPersist := current.Clone()
 	// Keep scheduler/registry changes ordered with subsequent production failures.
 	if m.scheduler != nil {
 		m.scheduler.upsertAuth(current.Clone())
@@ -50,6 +50,8 @@ func (m *Manager) RecoverPaymentCooldownFromProbe(ctx context.Context, snapshot 
 	registry.GetGlobalRegistry().ClearModelQuotaExceeded(current.ID, modelKey)
 	registry.GetGlobalRegistry().ResumeClientModel(current.ID, modelKey)
 	m.mu.Unlock()
+	// persist reads m.mu itself, so it must run after the write lock is released.
+	_ = m.persist(ctx, snapshotForPersist)
 	m.persistCooldownStates(context.Background())
 	return true
 }

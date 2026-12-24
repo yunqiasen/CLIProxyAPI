@@ -24,6 +24,7 @@ import (
 )
 
 func TestProviderConnectivityAndProductionShareAgentToolTerminalAndHistory(t *testing.T) {
+	disableImageGenerationAll := config.DisableImageGenerationAll
 	for _, complete := range []bool{false, true} {
 		t.Run(fmt.Sprint(complete), func(t *testing.T) {
 			var requests [][]byte
@@ -46,7 +47,7 @@ func TestProviderConnectivityAndProductionShareAgentToolTerminalAndHistory(t *te
 			defer upstream.Close()
 			token := append([]byte{0x80}, make([]byte, 72)...)
 			history := `[{"type":"reasoning","id":"rs_` + strings.Repeat("a", 62) + `","encrypted_content":"` + base64.URLEncoding.EncodeToString(token) + `","summary":[{"type":"summary_text","text":"portable summary"}],"content":[{"type":"reasoning_text","text":"portable content"}]},{"role":"user","content":"Call echo"}]`
-			provider := config.CodexKey{Name: "fixture", APIKey: "selected-key", BaseURL: "http://agentrouter.org/v1", ProxyURL: upstream.URL, DisableImageGeneration: true, Models: []config.CodexModel{{Name: "gpt-6-astra", Alias: "cpa-6a", Thinking: &registry.ThinkingSupport{Levels: []string{"high"}}}}}
+			provider := config.CodexKey{Name: "fixture", APIKey: "selected-key", BaseURL: "http://agentrouter.org/v1", ProxyURL: upstream.URL, DisableImageGeneration: &disableImageGenerationAll, Models: []config.CodexModel{{Name: "gpt-6-astra", Alias: "cpa-6a", Thinking: &registry.ThinkingSupport{Levels: []string{"high"}}}}}
 			cfg := &config.Config{CodexKey: []config.CodexKey{provider}, Payload: config.PayloadConfig{OverrideRaw: []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "cpa-6a", Protocol: "codex", FromProtocol: sdktranslator.FormatOpenAIResponse.String()}}, Params: map[string]any{"input": history, "tools": `[{"type":"function","name":"echo","parameters":{"type":"object","properties":{"text":{"type":"string"}}}}]`, "tool_choice": `{"type":"function","name":"echo"}`}}}}}
 			auths, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: cfg, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
 			if err != nil {

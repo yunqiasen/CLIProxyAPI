@@ -1,39 +1,29 @@
 package management
 
 import (
-	"encoding/json"
+	"context"
+	"encoding/base64"
 	"errors"
-	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
-
-	"net/http/httptest"
-
-	"sync"
-
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
-
 	"time"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
-
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
-	"net/http"
-
-	"strings"
-
-	"sync/atomic"
-
-	"context"
-	"encoding/base64"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
-
-	"io"
-
-	"os"
-	"path/filepath"
+	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
 func TestAPICallUsesRequestProxyURL(t *testing.T) {
@@ -1562,7 +1552,7 @@ func TestPerformAPICallAcceptsBase64RequestBody(t *testing.T) {
 		Method: http.MethodPost,
 		URL:    server.URL,
 		Data:   encoded,
-	})
+	}, false)
 	if errCall != nil || status != http.StatusOK || response.StatusCode != http.StatusNoContent {
 		t.Fatalf("response=%#v status=%d err=%v", response, status, errCall)
 	}

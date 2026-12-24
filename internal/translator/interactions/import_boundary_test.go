@@ -3,9 +3,10 @@ package interactions_test
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/MoeForge/moego/regexp"
 )
 
 func TestInteractionsTranslatorsDoNotImportGeminiTranslators(t *testing.T) {
@@ -16,9 +17,12 @@ func TestInteractionsTranslatorsDoNotImportGeminiTranslators(t *testing.T) {
 		"internal/translator/codex/interactions",
 		"internal/translator/antigravity/interactions",
 	}
-	forbidden := regexp.MustCompile(`"github\.com/router-for-me/CLIProxyAPI/v8/internal/translator/[^"]*/gemini[^"]*"`)
 	var violations []string
 	for _, scanDir := range scanDirs {
+		// A provider may reuse its own gemini package; only cross-family imports break the boundary.
+		own := strings.TrimPrefix(scanDir, "internal/translator/")
+		own, _, _ = strings.Cut(own, "/")
+		forbidden := regexp.MustCompile(`"github\.com/router-for-me/CLIProxyAPI/v8/internal/translator/(?:[^"/]+/)*gemini[^"]*"`)
 		root := filepath.Join(repoRoot, scanDir)
 		errWalk := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 			if err != nil {
@@ -31,7 +35,11 @@ func TestInteractionsTranslatorsDoNotImportGeminiTranslators(t *testing.T) {
 			if errRead != nil {
 				return errRead
 			}
-			if forbidden.Match(data) {
+			for _, match := range forbidden.FindAllString(string(data), -1) {
+				imported, _, _ := strings.Cut(strings.TrimPrefix(match, "\"github.com/router-for-me/CLIProxyAPI/v8/internal/translator/"), "/")
+				if imported == own {
+					continue
+				}
 				rel, errRel := filepath.Rel(repoRoot, path)
 				if errRel != nil {
 					rel = path

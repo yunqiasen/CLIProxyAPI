@@ -12,7 +12,7 @@ func TestCodexKeyDisableImageGenerationYAMLRoundTrip(t *testing.T) {
 	if err := yaml.Unmarshal([]byte("name: relay\ndisable-image-generation: true\n"), &key); err != nil {
 		t.Fatalf("yaml.Unmarshal() error = %v", err)
 	}
-	if !key.DisableImageGeneration {
+	if key.DisableImageGeneration == nil || *key.DisableImageGeneration != DisableImageGenerationAll {
 		t.Fatal("disable-image-generation was not loaded")
 	}
 

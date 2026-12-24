@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -62,13 +63,13 @@ func TestCodexExecutorCompactAddsDefaultInstructionsWithoutInjectingImageTool(t 
 			if gotPath != "/responses/compact" {
 				t.Fatalf("path = %q, want %q", gotPath, "/responses/compact")
 			}
-			if instructions := gjson.GetBytes(gotBody, "instructions"); instructions.Type != gjson.String || instructions.String() != "" {
+			if instructions := ojson.GetBytes(gotBody, "instructions"); instructions.Type != ojson.String || instructions.String() != "" {
 				t.Fatalf("instructions = %s, want empty string; body=%s", instructions.Raw, gotBody)
 			}
-			if gjson.GetBytes(gotBody, "tools").Exists() {
+			if ojson.GetBytes(gotBody, "tools").Exists() {
 				t.Fatalf("compact request injected image_generation tool: %s", gotBody)
 			}
-			input := gjson.GetBytes(gotBody, "input").Array()
+			input := ojson.GetBytes(gotBody, "input").Array()
 			if len(input) != 2 || input[1].Get("type").String() != "compaction_trigger" {
 				t.Fatalf("compact input order changed: %s", gotBody)
 			}

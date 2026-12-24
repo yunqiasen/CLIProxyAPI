@@ -44,7 +44,7 @@ func TestProviderConnectivityImagePolicyMatchesProduction(t *testing.T) {
 						_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_policy\",\"status\":\"completed\",\"output\":[]}}\n\n")
 					}))
 					defer upstream.Close()
-					provider := config.CodexKey{APIKey: "selected-key", BaseURL: "http://" + host + "/v1", ProxyURL: upstream.URL, DisableImageGeneration: disabled, Headers: map[string]string{"X-OpenAI-Internal-Codex-Responses-Lite": fmt.Sprint(lite)}, Models: []config.CodexModel{{Name: "gpt-6-astra", Alias: "cpa-6a"}}}
+					provider := config.CodexKey{APIKey: "selected-key", BaseURL: "http://" + host + "/v1", ProxyURL: upstream.URL, DisableImageGeneration: codexDisableImageGenerationMode(disabled), Headers: map[string]string{"X-OpenAI-Internal-Codex-Responses-Lite": fmt.Sprint(lite)}, Models: []config.CodexModel{{Name: "gpt-6-astra", Alias: "cpa-6a"}}}
 					cfg := &config.Config{CodexKey: []config.CodexKey{provider}}
 					credentials, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: cfg, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
 					if err != nil {
@@ -107,11 +107,11 @@ func TestProviderConnectivityImagePolicyMatchesProduction(t *testing.T) {
 					probe(false)
 					// Saved settings deliberately disagree; the draft must win without mutation.
 					saved := provider
-					saved.DisableImageGeneration = !disabled
+					saved.DisableImageGeneration = codexDisableImageGenerationMode(!disabled)
 					saved.Headers = map[string]string{"X-OpenAI-Internal-Codex-Responses-Lite": fmt.Sprint(!lite)}
 					h.cfg = &config.Config{CodexKey: []config.CodexKey{saved}}
 					probe(true)
-					if h.cfg.CodexKey[0].DisableImageGeneration != !disabled || h.cfg.CodexKey[0].Headers["X-OpenAI-Internal-Codex-Responses-Lite"] != fmt.Sprint(!lite) {
+					if !codexDisableImageGenerationIs(h.cfg.CodexKey[0].DisableImageGeneration, !disabled) || h.cfg.CodexKey[0].Headers["X-OpenAI-Internal-Codex-Responses-Lite"] != fmt.Sprint(!lite) {
 						t.Fatal("draft mutated saved config")
 					}
 					if len(requests) != 3 {
@@ -145,4 +145,24 @@ func TestProviderConnectivityImagePolicyMatchesProduction(t *testing.T) {
 			}
 		}
 	}
+}
+
+// codexDisableImageGenerationMode maps the test's boolean switch onto the
+// pointer-backed four-state config value.
+func codexDisableImageGenerationMode(disabled bool) *config.DisableImageGenerationMode {
+	mode := config.DisableImageGenerationOff
+	if disabled {
+		mode = config.DisableImageGenerationAll
+	}
+	return &mode
+}
+
+func codexDisableImageGenerationIs(value *config.DisableImageGenerationMode, want bool) bool {
+	if value == nil {
+		return false
+	}
+	if want {
+		return *value == config.DisableImageGenerationAll
+	}
+	return *value == config.DisableImageGenerationOff
 }

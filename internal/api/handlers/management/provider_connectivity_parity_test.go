@@ -119,6 +119,7 @@ func TestProviderConnectivityCodexDraftOverridesRoutingWithoutChangingSavedState
 }
 
 func TestProviderConnectivityAndProductionShareAnyAgentPipeline(t *testing.T) {
+	disableImageGenerationAll := config.DisableImageGenerationAll
 	for _, scenario := range []struct {
 		host        string
 		resource    bool
@@ -231,7 +232,7 @@ func TestProviderConnectivityAndProductionShareAnyAgentPipeline(t *testing.T) {
 			if scenario.anyItems {
 				history = `[{"type":"message","id":"msg_agent","role":"assistant","content":"Keep prior answer"},{"type":"function_call","id":"fc_agent","name":"fixture","call_id":"keep_call","arguments":"{}"},{"type":"function_call_output","id":"fco_old","call_id":"keep_call","output":"Keep result"},{"role":"user","content":"Continue"}]`
 			}
-			cfg := &config.Config{CodexKey: []config.CodexKey{{Name: "fixture", APIKey: "selected-key", BaseURL: "http://" + host + "/v1", ProxyURL: upstream.URL, DisableImageGeneration: true, Models: []config.CodexModel{{Name: model, Alias: alias, Thinking: &registry.ThinkingSupport{Levels: []string{"high"}}}}}}, Payload: config.PayloadConfig{OverrideRaw: []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: alias, Protocol: "codex", FromProtocol: sdktranslator.FormatOpenAIResponse.String()}}, Params: map[string]any{"input": history}}}}}
+			cfg := &config.Config{CodexKey: []config.CodexKey{{Name: "fixture", APIKey: "selected-key", BaseURL: "http://" + host + "/v1", ProxyURL: upstream.URL, DisableImageGeneration: &disableImageGenerationAll, Models: []config.CodexModel{{Name: model, Alias: alias, Thinking: &registry.ThinkingSupport{Levels: []string{"high"}}}}}}, Payload: config.PayloadConfig{OverrideRaw: []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: alias, Protocol: "codex", FromProtocol: sdktranslator.FormatOpenAIResponse.String()}}, Params: map[string]any{"input": history}}}}}
 			auths, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: cfg, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
 			if err != nil {
 				t.Fatal(err)

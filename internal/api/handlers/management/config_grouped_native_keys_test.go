@@ -304,7 +304,7 @@ func TestPatchCodexKeyAcceptsGroupedAndProtocolFields(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	entry := h.cfg.CodexKey[0]
-	if entry.Name != "codex-group" || entry.Priority != 6 || len(entry.APIKeyEntries) != 1 || entry.APIKeyEntries[0].APIKey != "codex-key" || entry.APIKey != "legacy" || entry.Prefix != "codex" || entry.BaseURL != "https://codex.example" || !entry.Websockets || entry.ProxyURL != "http://group-proxy" || len(entry.Models) != 1 || entry.Models[0].Name != "codex-model" || entry.Headers["X-Test"] != "value" || len(entry.ExcludedModels) != 1 || entry.ExcludedModels[0] != "excluded" || !entry.DisableImageGeneration || (entry.DisableCooling == nil || !*entry.DisableCooling) {
+	if entry.Name != "codex-group" || entry.Priority != 6 || len(entry.APIKeyEntries) != 1 || entry.APIKeyEntries[0].APIKey != "codex-key" || entry.APIKey != "legacy" || entry.Prefix != "codex" || entry.BaseURL != "https://codex.example" || !entry.Websockets || entry.ProxyURL != "http://group-proxy" || len(entry.Models) != 1 || entry.Models[0].Name != "codex-model" || entry.Headers["X-Test"] != "value" || len(entry.ExcludedModels) != 1 || entry.ExcludedModels[0] != "excluded" || entry.DisableImageGeneration == nil || *entry.DisableImageGeneration != config.DisableImageGenerationAll || (entry.DisableCooling == nil || !*entry.DisableCooling) {
 		t.Fatalf("patched Codex entry = %#v", entry)
 	}
 }
@@ -574,14 +574,14 @@ func TestCodexDisableImageGenerationPersistsAcrossGetPutAndPatch(t *testing.T) {
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, want %d; body=%s", putRec.Code, http.StatusOK, putRec.Body.String())
 	}
-	if len(h.cfg.CodexKey) != 1 || !h.cfg.CodexKey[0].DisableImageGeneration {
+	if len(h.cfg.CodexKey) != 1 || h.cfg.CodexKey[0].DisableImageGeneration == nil || *h.cfg.CodexKey[0].DisableImageGeneration != config.DisableImageGenerationAll {
 		t.Fatalf("PUT config = %#v, want disable-image-generation true", h.cfg.CodexKey)
 	}
 	persistedTrue, errLoadTrue := config.LoadConfig(configPath)
 	if errLoadTrue != nil {
 		t.Fatalf("load persisted true config: %v", errLoadTrue)
 	}
-	if len(persistedTrue.CodexKey) != 1 || !persistedTrue.CodexKey[0].DisableImageGeneration {
+	if len(persistedTrue.CodexKey) != 1 || persistedTrue.CodexKey[0].DisableImageGeneration == nil || *persistedTrue.CodexKey[0].DisableImageGeneration != config.DisableImageGenerationAll {
 		t.Fatalf("persisted PUT config = %#v, want true", persistedTrue.CodexKey)
 	}
 
@@ -595,7 +595,7 @@ func TestCodexDisableImageGenerationPersistsAcrossGetPutAndPatch(t *testing.T) {
 	if errDecode := json.Unmarshal(getRec.Body.Bytes(), &getBody); errDecode != nil {
 		t.Fatalf("decode GET response: %v", errDecode)
 	}
-	if len(getBody.Items) != 1 || !getBody.Items[0].DisableImageGeneration {
+	if len(getBody.Items) != 1 || getBody.Items[0].DisableImageGeneration == nil || *getBody.Items[0].DisableImageGeneration != config.DisableImageGenerationAll {
 		t.Fatalf("GET response = %s, want true", getRec.Body.String())
 	}
 
@@ -603,14 +603,14 @@ func TestCodexDisableImageGenerationPersistsAcrossGetPutAndPatch(t *testing.T) {
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d, want %d; body=%s", patchRec.Code, http.StatusOK, patchRec.Body.String())
 	}
-	if len(h.cfg.CodexKey) != 1 || h.cfg.CodexKey[0].DisableImageGeneration {
+	if len(h.cfg.CodexKey) != 1 || h.cfg.CodexKey[0].DisableImageGeneration == nil || *h.cfg.CodexKey[0].DisableImageGeneration != config.DisableImageGenerationOff {
 		t.Fatalf("PATCH config = %#v, want disable-image-generation false", h.cfg.CodexKey)
 	}
 	persistedFalse, errLoadFalse := config.LoadConfig(configPath)
 	if errLoadFalse != nil {
 		t.Fatalf("load persisted false config: %v", errLoadFalse)
 	}
-	if len(persistedFalse.CodexKey) != 1 || persistedFalse.CodexKey[0].DisableImageGeneration {
+	if len(persistedFalse.CodexKey) != 1 || persistedFalse.CodexKey[0].DisableImageGeneration == nil || *persistedFalse.CodexKey[0].DisableImageGeneration != config.DisableImageGenerationOff {
 		t.Fatalf("persisted PATCH config = %#v, want false", persistedFalse.CodexKey)
 	}
 }

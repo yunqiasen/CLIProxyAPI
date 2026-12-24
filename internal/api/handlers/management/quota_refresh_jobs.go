@@ -346,7 +346,7 @@ func (h *Handler) callQuotaAPI(ctx context.Context, auth *coreauth.Auth, method,
 		idx = auth.EnsureIndex()
 	}
 	body := apiCallRequest{AuthIndexCamel: &idx, Method: method, URL: url, Header: headers, Data: data}
-	resp, _, err := h.performAPICall(ctx, auth, body)
+	resp, _, err := h.performAPICall(ctx, auth, body, false)
 	if err != nil {
 		return err
 	}

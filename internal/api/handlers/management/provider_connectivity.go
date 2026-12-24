@@ -455,7 +455,11 @@ func (h *Handler) codexConnectivityAuth(body providerConnectivityTestRequest) (*
 		testKey.Headers = body.Header
 	}
 	if body.DisableImageGeneration != nil {
-		testKey.DisableImageGeneration = *body.DisableImageGeneration
+		mode := config.DisableImageGenerationOff
+		if *body.DisableImageGeneration {
+			mode = config.DisableImageGenerationAll
+		}
+		testKey.DisableImageGeneration = &mode
 	}
 	headers := cloneConnectivityHeaders(testKey.Headers)
 	if headers == nil {

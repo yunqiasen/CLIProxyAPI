@@ -2,13 +2,13 @@ package config
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/json"
 	"gopkg.in/yaml.v3"
 )
 
@@ -38,7 +38,7 @@ func TestClientCodexOptimizeMultiAgentV2(t *testing.T) {
 			if errUnmarshal := yaml.Unmarshal([]byte(tc.raw), &sdkCfg); errUnmarshal != nil {
 				t.Fatalf("decode SDK config: %v", errUnmarshal)
 			}
-			if sdkCfg.Client.Codex != cfg.Client.Codex {
+			if !reflect.DeepEqual(sdkCfg.Client.Codex, cfg.Client.Codex) {
 				t.Fatal("SDK client configuration differs")
 			}
 			data, errMarshal := json.Marshal(cfg)

@@ -37,7 +37,7 @@ func (m *Manager) ValidateRetrievalRouting(providers []string, req ex.Request, o
 			continue
 		}
 		authHasRoute := false
-		routeModel := rewriteModelForAuth(req.Model, a)
+		routeModel := RewriteModelForAuth(req.Model, a)
 		_, candidates := modelAliasLookupCandidates(routeModel)
 		for _, candidate := range candidates {
 			for _, route := range routing.capabilities[a.ID][strings.ToLower(strings.TrimSpace(candidate))] {

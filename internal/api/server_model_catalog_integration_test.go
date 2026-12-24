@@ -157,9 +157,11 @@ client:
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var doc struct {
-		Data    []struct{ ID string `json:"id"` } `json:"data"`
-		FirstID string                              `json:"first_id"`
-		LastID  string                              `json:"last_id"`
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		FirstID string `json:"first_id"`
+		LastID  string `json:"last_id"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 		t.Fatal(err)
@@ -370,7 +372,7 @@ func TestCatalogHiddenModelDirectRequestsSucceed(t *testing.T) {
 	}
 	var rerankResp struct {
 		Results []struct {
-			Index         int     `json:"index"`
+			Index          int     `json:"index"`
 			RelevanceScore float64 `json:"relevance_score"`
 		} `json:"results"`
 	}
@@ -541,8 +543,8 @@ client:
 		t.Fatalf("inventory: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var view struct {
-		Format  string `json:"format"`
-		Policy  struct {
+		Format string `json:"format"`
+		Policy struct {
 			Order  string   `json:"order"`
 			Pinned []string `json:"pinned"`
 			Hidden []string `json:"hidden"`
@@ -556,8 +558,8 @@ client:
 			PinnedRules []string `json:"pinned_rules"`
 			Position    int      `json:"position"`
 		} `json:"entries"`
-		VisibleIDs       []string `json:"visible_ids"`
-		Counts           struct {
+		VisibleIDs []string `json:"visible_ids"`
+		Counts     struct {
 			Total   int `json:"total"`
 			Visible int `json:"visible"`
 			Hidden  int `json:"hidden"`

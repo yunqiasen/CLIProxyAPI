@@ -20,6 +20,7 @@ import (
 )
 
 func TestProviderActiveToolSearchProductionProbeParity(t *testing.T) {
+	disableImageGenerationAll := config.DisableImageGenerationAll
 	for _, host := range []string{"anyrouter.top", "agentrouter.org"} {
 		t.Run(host, func(t *testing.T) {
 			history := `[{"role":"user","content":"Find and use lookup."},{"type":"tool_search_call","id":"tsc_active","call_id":"search_active","status":"completed","execution":"client","arguments":{"query":"lookup"}},{"type":"tool_search_output","id":"tso_active","call_id":"search_active","status":"completed","execution":"client","tools":[{"type":"namespace","name":"fixture","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"},"defer_loading":true}]}]}]`
@@ -50,7 +51,7 @@ func TestProviderActiveToolSearchProductionProbeParity(t *testing.T) {
 				_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_active\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"name\":\"lookup\",\"namespace\":\"fixture\",\"call_id\":\"call_use\",\"arguments\":\"{}\",\"status\":\"completed\"}]}}\n\n")
 			}))
 			defer upstream.Close()
-			cfg := &config.Config{CodexKey: []config.CodexKey{{APIKey: "selected-key", BaseURL: "http://" + host + "/v1", ProxyURL: upstream.URL, DisableImageGeneration: true, ResponsesFirstOutputTimeoutSeconds: 120, Models: []config.CodexModel{{Name: "gpt-6-astra", Alias: "cpa-6a"}}}}, Payload: config.PayloadConfig{OverrideRaw: []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "cpa-6a", Protocol: "codex", FromProtocol: sdktranslator.FormatOpenAIResponse.String()}}, Params: map[string]any{"input": history}}}}}
+			cfg := &config.Config{CodexKey: []config.CodexKey{{APIKey: "selected-key", BaseURL: "http://" + host + "/v1", ProxyURL: upstream.URL, DisableImageGeneration: &disableImageGenerationAll, ResponsesFirstOutputTimeoutSeconds: 120, Models: []config.CodexModel{{Name: "gpt-6-astra", Alias: "cpa-6a"}}}}, Payload: config.PayloadConfig{OverrideRaw: []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "cpa-6a", Protocol: "codex", FromProtocol: sdktranslator.FormatOpenAIResponse.String()}}, Params: map[string]any{"input": history}}}}}
 			auths, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: cfg, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
 			if err != nil || len(auths) != 1 {
 				t.Fatalf("synthesis: %v", err)

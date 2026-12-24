@@ -358,11 +358,12 @@ func TestCodexConnectivityAuthUnsavedFalseOverridesSavedImageGenSetting(t *testi
 		t.Fatalf("register selected auth: %v", errRegister)
 	}
 
+	savedDisableImageGeneration := config.DisableImageGenerationAll
 	h := &Handler{
 		cfg: &config.Config{CodexKey: []config.CodexKey{{
 			APIKey:                 "selected-key",
 			BaseURL:                "https://relay.example/v1",
-			DisableImageGeneration: true,
+			DisableImageGeneration: &savedDisableImageGeneration,
 		}}},
 		authManager: manager,
 	}
@@ -377,7 +378,7 @@ func TestCodexConnectivityAuthUnsavedFalseOverridesSavedImageGenSetting(t *testi
 	if _, exists := auth.Attributes[coreauth.AttributeCodexDisableImageGeneration]; exists {
 		t.Fatalf("unsaved false override left disable attribute: %#v", auth.Attributes)
 	}
-	if len(cfg.CodexKey) != 1 || cfg.CodexKey[0].DisableImageGeneration {
+	if len(cfg.CodexKey) != 1 || cfg.CodexKey[0].DisableImageGeneration == nil || *cfg.CodexKey[0].DisableImageGeneration != config.DisableImageGenerationOff {
 		t.Fatalf("unsaved false override did not update test config: %#v", cfg.CodexKey)
 	}
 }

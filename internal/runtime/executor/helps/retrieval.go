@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	"github.com/tidwall/gjson"
 )
@@ -215,8 +216,8 @@ func validRetrievalTokens(values []gjson.Result) bool {
 // ParseRetrievalUsage accepts real token counters only. Rerank search units stay
 // in the untouched response body and are never relabeled as tokens.
 func ParseRetrievalUsage(body []byte, kind string) usage.Detail {
-	if kind == "rerank" && !hasOpenAIStyleUsageTokenFields(gjson.GetBytes(body, "usage")) {
-		if tokens := gjson.GetBytes(body, "meta.tokens"); hasOpenAIStyleUsageTokenFields(tokens) {
+	if kind == "rerank" && !hasOpenAIStyleUsageTokenFields(ojson.GetBytes(body, "usage")) {
+		if tokens := ojson.GetBytes(body, "meta.tokens"); hasOpenAIStyleUsageTokenFields(tokens) {
 			return parseOpenAIStyleUsageNode(tokens)
 		}
 	}

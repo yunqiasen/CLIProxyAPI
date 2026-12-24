@@ -1,26 +1,22 @@
 package pluginhost
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-// httpClientForCallback uses a host-bound client first. Unbound background calls
-// may select one of the calling plugin's credentials, without supplying a proxy URL.
-func (h *Host) httpClientForCallback(operation hostHTTPOperationHandle, request []byte) (pluginapi.HostHTTPClient, error) {
+// httpClientForCallback uses a host-bound client first, then an explicitly
+// requested credential of the calling plugin. Unbound background calls fall
+// back to the host transport carrying the ambient OAuth proxy URL.
+func (h *Host) httpClientForCallback(operation hostHTTPOperationHandle, req rpcHostHTTPRequest, proxyURL string) (pluginapi.HostHTTPClient, error) {
 	if client, ok := operation.ctx.Value(callbackHTTPClientKey{}).(pluginapi.HostHTTPClient); ok && client != nil {
 		return client, nil
 	}
-	var req rpcHostHTTPRequest
-	if err := json.Unmarshal(request, &req); err != nil {
-		return nil, err
-	}
 	authIndex := strings.TrimSpace(req.AuthIndex)
 	if authIndex == "" {
-		return h.newHTTPClient(nil), nil
+		return h.newHTTPClientWithProxy(nil, proxyURL), nil
 	}
 	if operation.pluginID == "" || operation.instance == nil || operation.instance.closed.Load() {
 		return nil, fmt.Errorf("auth_index requires an active plugin instance")
